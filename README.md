@@ -54,10 +54,13 @@ python3 tests/verify_package.py /path/to/cloud-bridge-1.3.1.cindy
 
 ```sh
 node tests/sharing.cjs
+node tests/sharing-paths.cjs
 node tests/oauth.cjs
 node tests/recovery.cjs
 node tests/child.cjs
 ```
+
+`tests/sharing-paths.cjs` 覆盖 Windows 下正斜杠 / 反斜杠项目目录的共享校验，也可在 macOS、Linux 上运行。
 
 可选的 `node tests/ui.cjs` 使用本机 Chrome 和可供 Node 加载的 `playwright-core`，以模拟数据检查深浅色及窄屏。以上测试未覆盖真实云端客户端与所有网络环境。
 

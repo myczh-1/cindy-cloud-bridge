@@ -10,6 +10,15 @@ let seq = 0;
 
 let shares = [];
 
+/** 目录比较：忽略 Windows 分隔符与大小写差异。 */
+function sameDir(a, b) {
+  const norm = (value) => {
+    const text = String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:\//.test(text) ? text.toLowerCase() : text;
+  };
+  return Boolean(a && b) && norm(a) === norm(b);
+}
+
 function shareSelect(choice, current, project) {
   const select = document.createElement('select');
   select.className = 'input';
@@ -215,7 +224,7 @@ function renderProjects(projects) {
       await ask('bridge/projects/allow', { path: project.path }, 20000).catch(() => {});
       await loadAll().catch(() => {});
     };
-    const existing = shares.find(s=>!s.id && s.dir===project.path);
+    const existing = shares.find(s=>!s.id && sameDir(s.dir, project.path));
     const choice = {scope:'project',dir:project.path,future:!!existing?.future};
     const select = shareSelect(choice,existing?.mode||'off',true);
     const label = document.createElement('label');
@@ -282,7 +291,7 @@ async function loadAll() {
     const projects = await ask('bridge/projects', {}, 30000);
     const rows = projects.projects || [];
     for (const grant of shares.filter(s=>!s.id)) {
-      if (!rows.some(p=>p.path===grant.dir)) rows.unshift({path:grant.dir});
+      if (!rows.some(p=>sameDir(p.path, grant.dir))) rows.unshift({path:grant.dir});
     }
     renderProjects(rows);
   } catch {
@@ -312,7 +321,7 @@ $('reloadProjects').onclick = async () => {
     const projects = await ask('bridge/projects', {}, 30000);
     const rows = projects.projects || [];
     for (const grant of shares.filter(s=>!s.id)) {
-      if (!rows.some(p=>p.path===grant.dir)) rows.unshift({path:grant.dir});
+      if (!rows.some(p=>sameDir(p.path, grant.dir))) rows.unshift({path:grant.dir});
     }
     renderProjects(rows);
   } catch (error) { hint(error.message, true); }

@@ -188,6 +188,32 @@ function isInside(child, parent) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function pathKey(target) {
+  if (!target || typeof target !== 'string') return '';
+  const resolved = realpathOrSelf(target);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** 比较两个目录是否指向同一位置：忽略分隔符与 Windows 盘符/目录大小写差异。 */
+function samePath(a, b) {
+  const left = pathKey(a), right = pathKey(b);
+  return left !== '' && left === right;
+}
+
+/** 只接受本机真实目录：排除远程会话、符号链接指向别处与不存在的路径。 */
+function isRealLocalDir(target) {
+  if (!target || typeof target !== 'string' || !path.isAbsolute(target)) return false;
+  try {
+    const resolved = path.resolve(target);
+    const real = fs.realpathSync(resolved);
+    const normalize = (value) => process.platform === 'win32' ? value.toLowerCase() : value;
+    if (normalize(resolved) !== normalize(real)) return false;
+    return fs.statSync(real).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** workdir 必须是 allowedRoots 中某项的真实子路径。 */
 function resolveWorkdir(rawWorkdir) {
   if (!state.config.allowedRoots.length && !readRoots().length) {
@@ -335,7 +361,7 @@ function access(session) {
   const id = session.id;
   const shares = activeShares();
   const personal = shares.find(s => s.id === id);
-  const project = shares.find(s => !s.id && s.dir === session.workingDir &&
+  const project = shares.find(s => !s.id && samePath(s.dir, session.workingDir) &&
     (s.future || s.ids.includes(id)));
   const grant = personal || project;
   const legacyRead = state.config.sessionWhitelist.includes(id);
@@ -346,7 +372,7 @@ function access(session) {
     mode, readable, writable: grant ? mode === 'execute' : legacySend,
     origin: personal ? 'session' : project ? 'project' : 'default',
     until: grant?.until || null,
-    workdir: readable && mode !== 'chat' && grant.dir === session.workingDir ? grant.dir : null,
+    workdir: readable && mode !== 'chat' && samePath(grant.dir, session.workingDir) ? grant.dir : null,
     task_id: state.config.cloudTasks.includes(id) && readable ? id : undefined,
   };
 }
@@ -390,11 +416,10 @@ async function setSharing({sessionId, scope='session', mode, hours, future=false
   const root = session ? session.workingDir : dir;
   const files = mode === 'discuss' || mode === 'execute';
   if ((project || files) && !root) fail('E_NO_ROOT','当前会话没有项目目录');
-  if ((project || files) && !['off','inherit'].includes(mode) &&
-      (remote || !path.isAbsolute(root) || fs.realpathSync(root) !== root || !fs.statSync(root).isDirectory()))
+  if ((project || files) && !['off','inherit'].includes(mode) && (remote || !isRealLocalDir(root)))
     fail('E_NO_ROOT','请使用本机实际项目目录');
   const members = project && !future && !['off','inherit'].includes(mode) ? await sessionsIn(root) : [];
-  const shares = activeShares().filter(s => project ? s.id || s.dir !== root : s.id !== sessionId);
+  const shares = activeShares().filter(s => project ? s.id || !samePath(s.dir, root) : s.id !== sessionId);
   const until = hours && mode !== 'off' ? Date.now()+hours*3600000 : null;
   if (mode !== 'inherit' && !(project && mode === 'off')) {
     if (project) shares.push({dir:root, mode, future:future===true, ids:members.map(s=>s.id), until});
@@ -430,8 +455,9 @@ async function toolListSessions(args) {
 }
 
 function projectDirs() {
-  return [...new Set([...state.config.allowedRoots.map(realpathOrSelf), ...readRoots(),
-    ...activeShares().filter(s=>!s.id).map(s=>s.dir)])];
+  const dirs = [...state.config.allowedRoots.map(realpathOrSelf), ...readRoots(),
+    ...activeShares().filter(s=>!s.id).map(s=>s.dir)];
+  return dirs.filter((dir, index) => dir && !dirs.slice(0, index).some(seen => samePath(seen, dir)));
 }
 
 async function listProjects() {
@@ -439,7 +465,7 @@ async function listProjects() {
   return {
     projects:projectDirs().map(dir=>({
       workdir:dir, name:path.basename(dir), files:canReadDir(dir),
-      sessions:sessions.filter(s=>s.workdir===dir).map(s=>s.session_id),
+      sessions:sessions.filter(s=>samePath(s.workdir,dir)).map(s=>s.session_id),
     })),
     tasks:sessions.filter(s=>s.task_id).map(s=>({task_id:s.task_id,title:s.title,status:s.status,workdir:s.workdir,can_continue:s.writable})),
   };
@@ -450,7 +476,7 @@ function canReadDir(dir) {
 }
 
 async function projectContext({workdir}) {
-  if (!projectDirs().includes(workdir)) fail('E_NOT_AUTHORIZED','请使用 list_projects 返回的项目目录');
+  if (!projectDirs().some(dir => samePath(dir, workdir))) fail('E_NOT_AUTHORIZED','请使用 list_projects 返回的项目目录');
   const members = await sessionsIn(workdir);
   const sessions = members.map(s=>sessionView(s)).filter(s=>s.readable);
   const recent = [];
@@ -471,7 +497,7 @@ async function projectContext({workdir}) {
 async function searchContext(args) {
   const query = String(args.query||'').trim();
   if (!query || query.length>256) fail('E_INVALID_ARGS','请输入 1–256 字的搜索内容');
-  if (args.workdir && !projectDirs().includes(args.workdir)) fail('E_NOT_AUTHORIZED','项目未共享');
+  if (args.workdir && !projectDirs().some(dir => samePath(dir, args.workdir))) fail('E_NOT_AUTHORIZED','项目未共享');
   const sessions = await sessionsIn(args.workdir);
   const ids = sessions.filter(s=>access(s).readable).map(s=>s.id).sort();
   const offset = Math.max(0,parseInt(args.group,10)||0);
